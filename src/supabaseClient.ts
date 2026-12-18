@@ -152,7 +152,7 @@ export interface SenecaProject {
   rival: string;
   competition: string;
   match_date: string;
-  active_module: 'editor' | 'con_video' | 'sin_video';
+  active_module: 'editor' | 'con_video' | 'sin_video' | 'pitch_replay';
   events: ClipEvent[];
   captures: CaptureItem[];
   drawings: DrawingAction[];

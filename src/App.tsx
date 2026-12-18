@@ -20,6 +20,7 @@ import {
   SENECA_PLAYERS,
 } from './supabaseClient';
 import { createDemoMatchVideoBlobUrl, formatTimecode, getMatchPeriodClock } from './demoVideoGenerator';
+import { PitchReplayModule } from './PitchReplayModule';
 import { renderDrawingActions, hitTestDrawing, hitTestDrawingPointIndex } from './pintadoRenderer';
 import {
   captureDrawingTemplates,
@@ -193,7 +194,7 @@ function normalizeRemoteProject(raw: any): SenecaProject {
     rival: String(raw?.rival || 'Rival FC'),
     competition: String(raw?.competition || 'División de Honor / Liga Nacional'),
     match_date: String(raw?.match_date || new Date().toISOString().split('T')[0]),
-    active_module: (raw?.active_module as 'editor' | 'con_video' | 'sin_video') || 'con_video',
+    active_module: (raw?.active_module as 'editor' | 'con_video' | 'sin_video' | 'pitch_replay') || 'con_video',
     events: sanitizeLoadedEvents(rawEvents),
     captures: Array.isArray(raw?.captures) ? raw.captures : [],
     drawings: Array.isArray(raw?.drawings) ? raw.drawings : [],
@@ -206,7 +207,7 @@ function normalizeRemoteProject(raw: any): SenecaProject {
 
 export default function App() {
   // Navegación principal (Botonera con vídeo activa por defecto)
-  const [activeTab, setActiveTab] = useState<'editor' | 'con_video' | 'sin_video'>('con_video');
+  const [activeTab, setActiveTab] = useState<'editor' | 'con_video' | 'sin_video' | 'pitch_replay'>('con_video');
 
   // Estado del proyecto actual y sincronización con Supabase
   const [projectId, setProjectId] = useState<string>('seneca-default-project');
@@ -3091,6 +3092,10 @@ export default function App() {
         }
       }
 
+      if (activeTab === 'pitch_replay') {
+        return;
+      }
+
       if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         if (!isBotoneraFullscreen) {
@@ -4809,6 +4814,17 @@ ${xmlInstances}
                 >
                   REGISTRO SIN VÍDEO (CAMPO)
                 </button>
+                <button
+                  onClick={() => setActiveTab('pitch_replay')}
+                  className={`h-full px-4 font-condensed font-extrabold text-[14px] tracking-wider uppercase transition-all flex items-center gap-1.5 border-b-[3px] ${
+                    activeTab === 'pitch_replay'
+                      ? 'bg-[#0b1820] text-cyan-300 border-cyan-400'
+                      : 'bg-[#262626] text-cyan-200/90 border-transparent hover:bg-[#192c38] hover:text-cyan-200'
+                  }`}
+                >
+                  <Radar className="w-4 h-4" />
+                  <span>PITCH REPLAY / DATOS</span>
+                </button>
               </nav>
             </div>
 
@@ -4930,6 +4946,52 @@ ${xmlInstances}
       {/* =====================================================================
           CUERPO PRINCIPAL DE LA APLICACIÓN
          ===================================================================== */}
+      {activeTab === 'pitch_replay' ? (
+        <div className="flex-1 flex overflow-hidden">
+          <PitchReplayModule
+            projectId={projectId}
+            videos={videos}
+            activeVideo={activeVideo}
+            activeVideoId={activeVideoId}
+            onSelectVideo={(id) => setActiveVideoId(id)}
+            onUploadFiles={handleFilesSelected}
+            onLoadDemoVideo={handleLoadDemoVideo}
+            isGeneratingDemo={isGeneratingDemo}
+            projectName={projectName}
+            rivalName={rivalName}
+            initialTime={currentTime}
+            onSyncTime={(t) => setCurrentTime(t)}
+            onOpenSqlModal={() => setShowSqlModal(true)}
+            onSaveClipFromReplay={(payload) => {
+              const newClip: ClipEvent = {
+                id: `ev-pr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                name: payload.name,
+                category: payload.category,
+                color: payload.color,
+                startTime: Number(payload.startTime.toFixed(1)),
+                endTime: Number(payload.endTime.toFixed(1)),
+                videoId: activeVideo?.id || 'video-1',
+                videoName: activeVideo?.name || 'Vídeo del partido',
+                team: 'Séneca CF',
+                zone: payload.zone,
+                half:
+                  markers.secondHalfStart !== undefined && payload.startTime >= markers.secondHalfStart
+                    ? '2ª Parte'
+                    : '1ª Parte',
+                descriptors: payload.descriptors,
+                notes: payload.notes,
+                userClassified: true,
+                createdAt: new Date().toISOString(),
+              };
+              const nextEvents = [newClip, ...events];
+              setEvents(nextEvents);
+              pushHistory({ events: nextEvents });
+              notify(`Corte guardado en Botonera: ${payload.name}`);
+            }}
+            notify={notify}
+          />
+        </div>
+      ) : (
       <div className={`flex-1 flex overflow-hidden ${isBotoneraFullscreen ? 'flex-col' : 'flex-col lg:flex-row'}`}>
         {/* COLUMNA IZQUIERDA / VISTA PRINCIPAL: Visor de Vídeo + Botonera + Línea de tiempo */}
         <div
@@ -8190,6 +8252,7 @@ ${xmlInstances}
         </aside>
         )}
       </div>
+      )}
 
       {/* =====================================================================
           PIE DE PÁGINA EN PANTALLA COMPLETA: TIRA DE EVENTOS RECIENTES EN DIRECTO
@@ -10324,37 +10387,106 @@ ${xmlInstances}
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <pre className="bg-[#141414] text-emerald-400 p-3 rounded text-[11px] overflow-x-auto font-mono mb-3">
-{`CREATE TABLE IF NOT EXISTS public.seneca_projects (
+            <pre className="bg-[#141414] text-emerald-400 p-3 rounded text-[11px] overflow-x-auto max-h-[55vh] font-mono mb-3">
+{`-- 1. Tabla de partidos / proyectos
+CREATE TABLE IF NOT EXISTS public.seneca_projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   rival TEXT DEFAULT '',
   competition TEXT DEFAULT '',
   match_date DATE DEFAULT CURRENT_DATE,
-  active_module TEXT DEFAULT 'editor',
+  active_module TEXT DEFAULT 'con_video',
   events JSONB DEFAULT '[]'::jsonb,
   captures JSONB DEFAULT '[]'::jsonb,
   drawings JSONB DEFAULT '[]'::jsonb,
   markers JSONB DEFAULT '{}'::jsonb,
   tag_categories JSONB DEFAULT '[]'::jsonb,
   playlists JSONB DEFAULT '[]'::jsonb,
-  updated_at TIMESTAMPTZ DEFAULT NOW(),
-  created_at TIMESTAMPTZ DEFAULT NOW()
+  pitch_replay_config JSONB DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ DEFAULT now(),
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+ALTER TABLE public.seneca_projects ADD COLUMN IF NOT EXISTS pitch_replay_config JSONB DEFAULT '{}'::jsonb;
+
+-- 2. Tabla de análisis Pitch Replay (equipaciones, posesión, pases, disputas y 3 zonas)
+CREATE TABLE IF NOT EXISTS public.seneca_pitch_replay_analyses (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES public.seneca_projects(id) ON DELETE CASCADE,
+  video_id TEXT NOT NULL,
+  video_name TEXT NOT NULL DEFAULT '',
+  duration_sec NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  kit_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+  our_team_color TEXT NOT NULL DEFAULT '',
+  rival_team_color TEXT NOT NULL DEFAULT '',
+  attack_direction TEXT NOT NULL DEFAULT 'left_to_right' CHECK (attack_direction IN ('left_to_right', 'right_to_left')),
+  our_possession_sec NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  rival_possession_sec NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  pause_sec NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  divided_sec NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  our_passes INTEGER NOT NULL DEFAULT 0,
+  rival_passes INTEGER NOT NULL DEFAULT 0,
+  our_duels_won INTEGER NOT NULL DEFAULT 0,
+  rival_duels_won INTEGER NOT NULL DEFAULT 0,
+  our_recoveries INTEGER NOT NULL DEFAULT 0,
+  rival_recoveries INTEGER NOT NULL DEFAULT 0,
+  our_losses INTEGER NOT NULL DEFAULT 0,
+  rival_losses INTEGER NOT NULL DEFAULT 0,
+  zone_1_losses INTEGER NOT NULL DEFAULT 0,
+  zone_1_recoveries INTEGER NOT NULL DEFAULT 0,
+  zone_2_losses INTEGER NOT NULL DEFAULT 0,
+  zone_2_recoveries INTEGER NOT NULL DEFAULT 0,
+  zone_3_losses INTEGER NOT NULL DEFAULT 0,
+  zone_3_recoveries INTEGER NOT NULL DEFAULT 0,
+  most_losses_zone SMALLINT CHECK (most_losses_zone IS NULL OR most_losses_zone IN (1, 2, 3)),
+  most_recoveries_zone SMALLINT CHECK (most_recoveries_zone IS NULL OR most_recoveries_zone IN (1, 2, 3)),
+  snapshots JSONB NOT NULL DEFAULT '[]'::jsonb,
+  disputes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  turnovers JSONB NOT NULL DEFAULT '[]'::jsonb,
+  manual_turnovers JSONB NOT NULL DEFAULT '[]'::jsonb,
+  state_segments JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE INDEX IF NOT EXISTS seneca_pitch_replay_analyses_project_id_idx ON public.seneca_pitch_replay_analyses (project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS seneca_pitch_replay_analyses_project_video_uidx ON public.seneca_pitch_replay_analyses (project_id, video_id);
+CREATE INDEX IF NOT EXISTS seneca_pitch_replay_analyses_updated_at_idx ON public.seneca_pitch_replay_analyses (updated_at DESC);
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.seneca_projects TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.seneca_pitch_replay_analyses TO anon, authenticated;
+
 ALTER TABLE public.seneca_projects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.seneca_pitch_replay_analyses ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Acceso total para Analisis Seneca CF" ON public.seneca_projects;
-CREATE POLICY "Acceso total para Analisis Seneca CF"
-  ON public.seneca_projects FOR ALL TO anon, authenticated
-  USING (true) WITH CHECK (true);`}
+CREATE POLICY "Acceso total para Analisis Seneca CF" ON public.seneca_projects FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Acceso total Pitch Replay Seneca CF" ON public.seneca_pitch_replay_analyses;
+CREATE POLICY "Acceso total Pitch Replay Seneca CF" ON public.seneca_pitch_replay_analyses FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+NOTIFY pgrst, 'reload schema';`}
             </pre>
             <div className="flex justify-end gap-2">
               <button
                 onClick={() => {
-                  navigator.clipboard.writeText(
-                    `CREATE TABLE IF NOT EXISTS public.seneca_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, rival TEXT DEFAULT '', competition TEXT DEFAULT '', match_date DATE DEFAULT CURRENT_DATE, active_module TEXT DEFAULT 'editor', events JSONB DEFAULT '[]'::jsonb, captures JSONB DEFAULT '[]'::jsonb, drawings JSONB DEFAULT '[]'::jsonb, markers JSONB DEFAULT '{}'::jsonb, tag_categories JSONB DEFAULT '[]'::jsonb, playlists JSONB DEFAULT '[]'::jsonb, updated_at TIMESTAMPTZ DEFAULT NOW(), created_at TIMESTAMPTZ DEFAULT NOW()); ALTER TABLE public.seneca_projects ENABLE ROW LEVEL SECURITY; DROP POLICY IF EXISTS "Acceso total para Analisis Seneca CF" ON public.seneca_projects; CREATE POLICY "Acceso total para Analisis Seneca CF" ON public.seneca_projects FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);`
-                  );
+                  const fullSql = `CREATE TABLE IF NOT EXISTS public.seneca_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, rival TEXT DEFAULT '', competition TEXT DEFAULT '', match_date DATE DEFAULT CURRENT_DATE, active_module TEXT DEFAULT 'con_video', events JSONB DEFAULT '[]'::jsonb, captures JSONB DEFAULT '[]'::jsonb, drawings JSONB DEFAULT '[]'::jsonb, markers JSONB DEFAULT '{}'::jsonb, tag_categories JSONB DEFAULT '[]'::jsonb, playlists JSONB DEFAULT '[]'::jsonb, pitch_replay_config JSONB DEFAULT '{}'::jsonb, updated_at TIMESTAMPTZ DEFAULT now(), created_at TIMESTAMPTZ DEFAULT now());
+ALTER TABLE public.seneca_projects ADD COLUMN IF NOT EXISTS pitch_replay_config JSONB DEFAULT '{}'::jsonb;
+CREATE TABLE IF NOT EXISTS public.seneca_pitch_replay_analyses (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES public.seneca_projects(id) ON DELETE CASCADE, video_id TEXT NOT NULL, video_name TEXT NOT NULL DEFAULT '', duration_sec NUMERIC(10, 2) NOT NULL DEFAULT 0, kit_config JSONB NOT NULL DEFAULT '{}'::jsonb, our_team_color TEXT NOT NULL DEFAULT '', rival_team_color TEXT NOT NULL DEFAULT '', attack_direction TEXT NOT NULL DEFAULT 'left_to_right' CHECK (attack_direction IN ('left_to_right', 'right_to_left')), our_possession_sec NUMERIC(10, 2) NOT NULL DEFAULT 0, rival_possession_sec NUMERIC(10, 2) NOT NULL DEFAULT 0, pause_sec NUMERIC(10, 2) NOT NULL DEFAULT 0, divided_sec NUMERIC(10, 2) NOT NULL DEFAULT 0, our_passes INTEGER NOT NULL DEFAULT 0, rival_passes INTEGER NOT NULL DEFAULT 0, our_duels_won INTEGER NOT NULL DEFAULT 0, rival_duels_won INTEGER NOT NULL DEFAULT 0, our_recoveries INTEGER NOT NULL DEFAULT 0, rival_recoveries INTEGER NOT NULL DEFAULT 0, our_losses INTEGER NOT NULL DEFAULT 0, rival_losses INTEGER NOT NULL DEFAULT 0, zone_1_losses INTEGER NOT NULL DEFAULT 0, zone_1_recoveries INTEGER NOT NULL DEFAULT 0, zone_2_losses INTEGER NOT NULL DEFAULT 0, zone_2_recoveries INTEGER NOT NULL DEFAULT 0, zone_3_losses INTEGER NOT NULL DEFAULT 0, zone_3_recoveries INTEGER NOT NULL DEFAULT 0, most_losses_zone SMALLINT CHECK (most_losses_zone IS NULL OR most_losses_zone IN (1, 2, 3)), most_recoveries_zone SMALLINT CHECK (most_recoveries_zone IS NULL OR most_recoveries_zone IN (1, 2, 3)), snapshots JSONB NOT NULL DEFAULT '[]'::jsonb, disputes JSONB NOT NULL DEFAULT '[]'::jsonb, turnovers JSONB NOT NULL DEFAULT '[]'::jsonb, manual_turnovers JSONB NOT NULL DEFAULT '[]'::jsonb, state_segments JSONB NOT NULL DEFAULT '[]'::jsonb, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS seneca_pitch_replay_analyses_project_id_idx ON public.seneca_pitch_replay_analyses (project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS seneca_pitch_replay_analyses_project_video_uidx ON public.seneca_pitch_replay_analyses (project_id, video_id);
+CREATE INDEX IF NOT EXISTS seneca_pitch_replay_analyses_updated_at_idx ON public.seneca_pitch_replay_analyses (updated_at DESC);
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.seneca_projects TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.seneca_pitch_replay_analyses TO anon, authenticated;
+ALTER TABLE public.seneca_projects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.seneca_pitch_replay_analyses ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Acceso total para Analisis Seneca CF" ON public.seneca_projects;
+CREATE POLICY "Acceso total para Analisis Seneca CF" ON public.seneca_projects FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Acceso total Pitch Replay Seneca CF" ON public.seneca_pitch_replay_analyses;
+CREATE POLICY "Acceso total Pitch Replay Seneca CF" ON public.seneca_pitch_replay_analyses FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+NOTIFY pgrst, 'reload schema';`;
+                  navigator.clipboard.writeText(fullSql);
                   notify('Código SQL copiado al portapapeles');
                 }}
                 className="px-4 py-1.5 bg-[#cc2016] text-white text-xs font-bold rounded"
